@@ -23,7 +23,7 @@ pub(crate) const APPLE_RFB_VERSION: &[u8; 12] = b"RFB 003.889\n";
 
 const MAX_KEY_LEN: usize = 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ArdCredentials {
     pub username: String,
     pub password: String,

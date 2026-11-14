@@ -1,5 +1,18 @@
 # NyaTerm fork notes
 
+## Current upstream sync (2026-11-14)
+
+- Upstream base: `74c388745b9ca22099277480c3c6f34522b2f1d4` (`https://github.com/HsuJv/vnc-rs`, `main`).
+- Previous published revision: `7f9f0e5b57eec212f0926c54cdc7ae579dfe322a`.
+- Preserved backup: `backup/nyaterm-20261114`; branch: `nyaterm`.
+
+Combine upstream Apple ARD authentication with NyaTerm RA2, bounded reads, version limits and security-policy enforcement. Explicit NoneOnly/VncAuthOnly policies must never select ARD or activate its Apple-version override. Bound ARD failure messages and avoid credential Debug output.
+
+Windows, Rust 1.99.1: cargo test passed (89 library, seven authentication integration and two documentation tests). Includes explicit-policy ARD selection/version regression cases. Real VNC servers were not exercised.
+
+Earlier dated sections below describe historical revisions and validation.
+
+
 This branch carries [NyaTerm](https://github.com/nyakang/nyaterm)'s hardening of
 `vnc-rs` on top of an unmodified upstream base.
 

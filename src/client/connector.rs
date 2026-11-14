@@ -48,7 +48,9 @@ where
                         connector.rfb_version,
                         server_version
                     );
-                    let rfbversion = if connector.ard.is_some() && raw_version == *APPLE_RFB_VERSION
+                    let rfbversion = if connector.security_policy == VncSecurityPolicy::Auto
+                        && connector.ard.is_some()
+                        && raw_version == *APPLE_RFB_VERSION
                     {
                         // Apple reports 003.889 and supports the 3.7/3.8
                         // handshake, which is required to be offered the ARD
@@ -79,7 +81,9 @@ where
                     )
                     .await?;
 
-                    if let (VncSecurityPolicy::Auto, Some(credentials)) = (connector.security_policy, connector.ard.take()) {
+                    if let (VncSecurityPolicy::Auto, Some(credentials)) =
+                        (connector.security_policy, connector.ard.take())
+                    {
                         if security_types.contains(&SecurityType::AppleArd) {
                             SecurityType::write(&SecurityType::AppleArd, &mut connector.stream)
                                 .await?;
@@ -91,9 +95,10 @@ where
                             if let AuthResult::Failed = result {
                                 // In 3.8 the server appends a reason string; it may
                                 // also just close the connection instead.
-                                let reason = read_security_failure(&mut connector.stream, &connector.limits)
-                                .await
-                                .unwrap_or_else(|_| "connection closed".to_owned());
+                                let reason =
+                                    read_security_failure(&mut connector.stream, &connector.limits)
+                                        .await
+                                        .unwrap_or_else(|_| "connection closed".to_owned());
                                 return Err(VncError::ArdAuthFailed(reason));
                             }
                             info!("Apple ARD auth done, client connected");
@@ -1228,5 +1233,36 @@ mod tests {
             error,
             VncError::RequiredSecurityTypeUnavailable("vnc-auth")
         ));
+    }
+
+    #[tokio::test]
+    async fn explicit_security_policy_never_selects_ard_even_with_credentials() {
+        for (policy, required) in [
+            (VncSecurityPolicy::NoneOnly, "none"),
+            (VncSecurityPolicy::VncAuthOnly, "vnc-auth"),
+        ] {
+            let (client, mut server) = tokio::io::duplex(128);
+            let server_task = tokio::spawn(async move {
+                server.write_all(b"RFB 003.008\n").await.unwrap();
+                let mut version = [0; 12];
+                server.read_exact(&mut version).await.unwrap();
+                server.write_all(&[1, 30]).await.unwrap();
+                let mut selected = [0; 1];
+                assert_eq!(server.read(&mut selected).await.unwrap(), 0);
+            });
+            let result = VncConnector::new(client)
+                .set_auth_method(async { Ok("password".to_owned()) })
+                .set_ard_credentials("user", "password")
+                .set_security_policy(policy)
+                .add_encoding(VncEncoding::Raw)
+                .build()
+                .unwrap()
+                .try_start()
+                .await;
+            assert!(
+                matches!(result, Err(VncError::RequiredSecurityTypeUnavailable(name)) if name == required)
+            );
+            server_task.await.unwrap();
+        }
     }
 }

@@ -174,7 +174,7 @@ async fn apple_version_still_downgrades_without_ard() {
     )
     .await
     .expect("security negotiation timed out");
-    assert!(matches!(result, Err(VncError::ConnectError)));
+    assert!(matches!(result, Err(VncError::InvalidSecurityType(3))));
     server_task.await.unwrap();
 }
 
@@ -239,4 +239,35 @@ async fn failures_finish_without_waiting_for_server_eof() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn explicit_policy_ignores_ard_version_override() {
+    let (client, mut server) = duplex(256);
+    let server_task = tokio::spawn(async move {
+        server.write_all(APPLE_VERSION).await.unwrap();
+        let mut version = [0; 12];
+        server.read_exact(&mut version).await.unwrap();
+        assert_eq!(&version, b"RFB 003.003\n");
+        server.write_u32(1).await.unwrap();
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        VncConnector::new(client)
+            .set_auth_method(async { Ok("password".into()) })
+            .set_ard_credentials("user", "password")
+            .set_security_policy(vnc::VncSecurityPolicy::VncAuthOnly)
+            .set_version(VncVersion::RFB37)
+            .add_encoding(VncEncoding::Raw)
+            .build()
+            .unwrap()
+            .try_start(),
+    )
+    .await
+    .expect("security negotiation timed out");
+    assert!(matches!(
+        result,
+        Err(VncError::RequiredSecurityTypeUnavailable("vnc-auth"))
+    ));
+    server_task.await.unwrap();
 }
