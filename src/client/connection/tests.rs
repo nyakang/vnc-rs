@@ -153,7 +153,7 @@ async fn raw_is_implicit_and_resize_changes_decoder_bounds() {
         matches!(&output[0], VncEvent::SetResolution(size) if (size.width, size.height) == (128, 96))
     );
     assert!(
-        matches!(&output[1], VncEvent::RawImage(rect, bytes) if (rect.x, rect.y) == (127, 95) && bytes == &[1, 2, 3, 255])
+        matches!(&output[2], VncEvent::RawImage(rect, bytes) if (rect.x, rect.y) == (127, 95) && bytes == &[1, 2, 3, 255])
     );
 }
 
@@ -396,4 +396,66 @@ async fn idle_event_receive_does_not_block_input_close_or_cancelled_receive() {
         .unwrap()
         .is_err());
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn update_completion_follows_pixels_including_empty_updates_but_not_truncated_updates() {
+    let (stream, mut server) = duplex(4096);
+    let (finish, finished) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        resize_tests::handshake(&mut server, (80, 60)).await;
+        let mut frame = rect_header(
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            0,
+        );
+        frame.extend_from_slice(&[1, 2, 3, 255]);
+        server.write_all(&frame).await.unwrap();
+        server.write_all(&[0, 0, 0, 0]).await.unwrap();
+        server
+            .write_all(&rect_header(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                },
+                0,
+            ))
+            .await
+            .unwrap();
+        finished.await.unwrap();
+    });
+    let client = resize_tests::connect(stream).await;
+    assert!(matches!(
+        client.recv_event().await.unwrap(),
+        VncEvent::SetResolution(_)
+    ));
+    assert!(matches!(
+        client.recv_event().await.unwrap(),
+        VncEvent::RawImage(_, _)
+    ));
+    assert!(matches!(
+        client.recv_event().await.unwrap(),
+        VncEvent::FramebufferUpdateComplete
+    ));
+    assert!(matches!(
+        client.recv_event().await.unwrap(),
+        VncEvent::FramebufferUpdateComplete
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), client.recv_event())
+            .await
+            .is_err()
+    );
+    finish.send(()).unwrap();
+    task.await.unwrap();
+    while let Ok(event) = client.recv_event().await {
+        assert!(!matches!(event, VncEvent::FramebufferUpdateComplete));
+    }
+    client.close().await.unwrap();
 }

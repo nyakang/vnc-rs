@@ -198,3 +198,18 @@ shared single-consumer ordering remain unchanged.
 Linux, Rust 1.99.1: `cargo test --all-features` passed (90 library tests, seven
 authentication integration tests and two doctests). Includes concurrent idle
 receive/input/close and cancelled-receive coverage. No real-server GUI probe.
+
+## 2026-11-19 completed framebuffer updates
+
+Emit `FramebufferUpdateComplete` after all pixel/layout events of a successful
+server update, including empty updates and LastRect-terminated updates. Never
+emit it for incomplete or malformed input. This boundary lets the isolated
+helper request its next refresh promptly and lets background composition
+publish only complete updates. Rectangle ordering and decoder security limits
+are preserved.
+
+Linux, Rust 1.99.1: all-feature debug and release suites passed (91 library,
+seven authentication integration and two documentation tests); strict all-target
+all-feature clippy passed. Completion ordering, empty/truncated updates,
+resize acknowledgments and cancelled receive/input/close are covered.
+Scripted peers are synthetic; Windows/macOS and real servers remain unverified.

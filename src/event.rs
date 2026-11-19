@@ -59,6 +59,9 @@ pub enum VncEvent {
     /// Raw image data in the order followed by informed PixelFormat
     ///
     RawImage(Rect, ImageData),
+    /// All rectangles and layout acknowledgments in one server update were accepted.
+    /// Empty updates also complete; malformed or interrupted updates never do.
+    FramebufferUpdateComplete,
     /// Copy image data from the second rect to the first
     ///
     Copy(DstRect, SrcRect),

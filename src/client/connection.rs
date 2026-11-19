@@ -679,6 +679,7 @@ where
                     desktop.observe(&update);
                     output_func(VncEvent::DesktopUpdate(update)).await?;
                 }
+                output_func(VncEvent::FramebufferUpdateComplete).await?;
             }
             // SetColorMapEntries,
             ServerMsg::Bell => {
