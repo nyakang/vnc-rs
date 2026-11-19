@@ -80,7 +80,7 @@ struct VncInner {
     screen: Arc<AtomicU32>,
     desktop: Arc<DesktopState>,
     input_ch: Sender<ClientMsg>,
-    output_ch: Receiver<VncEvent>,
+    output_ch: Arc<Mutex<Receiver<VncEvent>>>,
     decoding_stop: Option<oneshot::Sender<()>>,
     net_conn_stop: Option<oneshot::Sender<()>>,
     closed: bool,
@@ -198,7 +198,7 @@ impl VncInner {
             screen,
             desktop,
             input_ch: input_ch_tx,
-            output_ch: output_ch_rx,
+            output_ch: Arc::new(Mutex::new(output_ch_rx)),
             decoding_stop: Some(decoding_stop_tx),
             net_conn_stop: Some(net_conn_stop_tx),
             closed: false,
@@ -247,36 +247,6 @@ impl VncInner {
         }
     }
 
-    async fn recv_event(&mut self) -> Result<VncEvent, VncError> {
-        if self.closed {
-            Err(VncError::ClientNotRunning)
-        } else {
-            match self.output_ch.recv().await {
-                Some(e) => Ok(e),
-                None => {
-                    self.closed = true;
-                    Err(VncError::ClientNotRunning)
-                }
-            }
-        }
-    }
-
-    async fn poll_event(&mut self) -> Result<Option<VncEvent>, VncError> {
-        if self.closed {
-            Err(VncError::ClientNotRunning)
-        } else {
-            match self.output_ch.try_recv() {
-                Err(TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    Err(VncError::ClientNotRunning)
-                }
-                Err(TryRecvError::Empty) => Ok(None),
-                Ok(e) => Ok(Some(e)),
-            }
-            // Ok(self.output_ch.recv().await)
-        }
-    }
-
     /// Stop the VNC engine and release resources
     ///
     fn close(&mut self) -> Result<(), VncError> {
@@ -303,6 +273,7 @@ pub struct VncClient {
     server_name: Arc<str>,
     limits: VncLimits,
     inner: Arc<Mutex<VncInner>>,
+    output_ch: Arc<Mutex<Receiver<VncEvent>>>,
     desktop: Arc<DesktopState>,
     input_ch: Sender<ClientMsg>,
 }
@@ -321,6 +292,7 @@ impl VncClient {
         let inner = VncInner::new(stream, shared, pixel_format, encodings, limits).await?;
         Ok(Self {
             server_name: Arc::from(inner.name.as_str()),
+            output_ch: Arc::clone(&inner.output_ch),
             limits,
             desktop: Arc::clone(&inner.desktop),
             input_ch: inner.input_ch.clone(),
@@ -377,13 +349,24 @@ impl VncClient {
     /// This function will block until a `VncEvent` is received
     ///
     pub async fn recv_event(&self) -> Result<VncEvent, VncError> {
-        self.inner.lock().await.recv_event().await
+        // The receive lock serializes consumers, but never blocks input or close.
+        // Tokio recv is cancellation-safe when this future loses a select race.
+        self.output_ch
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(VncError::ClientNotRunning)
     }
 
     /// polling `VncEvent` from the engine and give it to the client
     ///
     pub async fn poll_event(&self) -> Result<Option<VncEvent>, VncError> {
-        self.inner.lock().await.poll_event().await
+        match self.output_ch.lock().await.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(VncError::ClientNotRunning),
+        }
     }
 
     /// Stop the VNC engine and release resources
@@ -399,6 +382,7 @@ impl Clone for VncClient {
             server_name: Arc::clone(&self.server_name),
             limits: self.limits,
             inner: self.inner.clone(),
+            output_ch: Arc::clone(&self.output_ch),
             desktop: Arc::clone(&self.desktop),
             input_ch: self.input_ch.clone(),
         }

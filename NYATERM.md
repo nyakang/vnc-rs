@@ -187,3 +187,14 @@ unsupported security type, including the absence of outgoing authentication byte
 Windows validation: `cargo test --all-features` (77 unit tests, 1 authentication
 integration test, 2 doctests), `cargo fmt --all -- --check`, and
 `cargo clippy --all-targets --all-features -- -D warnings` passed.
+
+## 2026-11-19 event receive ownership
+
+Split the output receiver lock from input/lifecycle state. Waiting on a static
+server's event stream no longer prevents a cloned client from sending input or
+closing; cancellation leaves the receive queue intact. The receive APIs and
+shared single-consumer ordering remain unchanged.
+
+Linux, Rust 1.99.1: `cargo test --all-features` passed (90 library tests, seven
+authentication integration tests and two doctests). Includes concurrent idle
+receive/input/close and cancelled-receive coverage. No real-server GUI probe.

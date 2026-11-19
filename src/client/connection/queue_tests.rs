@@ -32,8 +32,8 @@ async fn decoder_error_releases_network_before_output_drains() {
     {
         let inner = client.inner.lock().await;
         assert_eq!(inner.input_ch.max_capacity(), 2);
-        assert_eq!(inner.output_ch.max_capacity(), 2);
-        assert_eq!(inner.output_ch.len(), 2);
+        assert_eq!(inner.output_ch.lock().await.max_capacity(), 2);
+        assert_eq!(inner.output_ch.lock().await.len(), 2);
     }
     server.write_all(&[1]).await.unwrap(); // unsupported SetColorMapEntries
                                            // The decoder must release the socket even while its error cannot be queued.

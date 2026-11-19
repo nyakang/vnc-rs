@@ -288,6 +288,7 @@ async fn full_input_queue_does_not_hold_the_client_lock_during_close() {
             .unwrap();
     }
     let (_events, output_ch) = channel(OUTPUT_CHANNEL_SIZE);
+    let output_ch = Arc::new(Mutex::new(output_ch));
     let (network_stop, network_stopped) = oneshot::channel();
     let (decoder_stop, decoder_stopped) = oneshot::channel();
     let desktop = Arc::new(DesktopState::default());
@@ -296,6 +297,7 @@ async fn full_input_queue_does_not_hold_the_client_lock_during_close() {
         server_name: Arc::from(""),
         desktop: Arc::clone(&desktop),
         input_ch: input_ch.clone(),
+        output_ch: Arc::clone(&output_ch),
         inner: Arc::new(Mutex::new(VncInner {
             name: String::new(),
             limits: VncLimits::default(),
@@ -349,4 +351,49 @@ fn upstream_limits() -> VncLimits {
         max_clipboard_bytes: 1024 * 1024,
         ..VncLimits::default()
     }
+}
+
+#[tokio::test]
+async fn idle_event_receive_does_not_block_input_close_or_cancelled_receive() {
+    let (stream, mut server) = duplex(4096);
+    let (sent, received) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        resize_tests::handshake(&mut server, (80, 60)).await;
+        let mut request = [0; 10];
+        server.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[0], 3);
+        sent.send(()).unwrap();
+        assert_eq!(server.read(&mut request).await.unwrap(), 0);
+    });
+    let client = resize_tests::connect(stream).await;
+    assert!(matches!(
+        client.recv_event().await.unwrap(),
+        VncEvent::SetResolution(_)
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), client.recv_event())
+            .await
+            .is_err()
+    );
+    let receiver = client.clone();
+    let receive = tokio::spawn(async move { receiver.recv_event().await });
+    tokio::task::yield_now().await;
+    tokio::time::timeout(Duration::from_secs(1), client.input(X11Event::Refresh))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), received)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), client.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(1), receive)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err());
+    task.await.unwrap();
 }
