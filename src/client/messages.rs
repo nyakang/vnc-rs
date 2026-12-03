@@ -6,6 +6,7 @@ pub(super) enum ClientMsg {
     SetPixelFormat(PixelFormat),
     SetEncodings(Vec<VncEncoding>),
     FramebufferUpdateRequest(Rect, u8),
+    EnableContinuousUpdates(Rect, bool),
     KeyEvent(u32, bool),
     PointerEvent(u16, u16, u8),
     ClientCutText(String),
@@ -77,6 +78,14 @@ impl ClientMsg {
                 payload.extend_from_slice(&rect.y.to_be_bytes());
                 payload.extend_from_slice(&rect.width.to_be_bytes());
                 payload.extend_from_slice(&rect.height.to_be_bytes());
+                writer.write_all(&payload).await?;
+                Ok(())
+            }
+            ClientMsg::EnableContinuousUpdates(rect, enabled) => {
+                let mut payload = vec![150, u8::from(enabled)];
+                for value in [rect.x, rect.y, rect.width, rect.height] {
+                    payload.extend_from_slice(&value.to_be_bytes());
+                }
                 writer.write_all(&payload).await?;
                 Ok(())
             }
@@ -160,6 +169,7 @@ pub(super) enum ServerMsg {
     // SetColorMapEntries,
     Bell,
     ServerCutText(String),
+    EndOfContinuousUpdates,
 }
 
 impl ServerMsg {
@@ -170,6 +180,7 @@ impl ServerMsg {
         let server_msg = reader.read_u8().await?;
 
         match server_msg {
+            150 => Ok(Self::EndOfContinuousUpdates),
             0 => {
                 // FramebufferUpdate
                 //   +--------------+--------------+----------------------+

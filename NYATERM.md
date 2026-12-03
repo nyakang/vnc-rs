@@ -229,3 +229,19 @@ connection tests passed, covering a retained 64 MiB Tight frame, concurrent
 input/close while the next decode waits, and shared TRLE tile ownership/order.
 Existing codec and queue tests also passed during the full library run; platform
 GUI and real-server throughput were not measured by these tests.
+
+## 2026-12-03 negotiated ContinuousUpdates
+
+Advertise pseudoencoding -313 only when requested. Server message 150 confirms
+support and ends an active continuous stream; client message 150 enables or
+disables the current full-frame region. Sending enable before server confirmation
+fails locally. Legacy incremental refresh remains available for fallback, and a
+nonincremental full refresh remains available during continuous operation. The
+caller updates the region after resize and owns whether to fall back to polling.
+Connection state resets on reconnect. Unadvertised or malformed extension input
+fails closed.
+
+Linux scripted tests cover confirmation, exact enable bytes, full refresh,
+byte-fragmented DesktopSize and region update, later end/polling fallback,
+unsupported servers, malformed rectangle use, and reconnect reset. Real-server
+compatibility and platform GUI throughput remain unverified.

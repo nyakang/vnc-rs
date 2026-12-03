@@ -4,7 +4,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use std::{
     future::Future,
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
 };
@@ -76,10 +76,17 @@ fn unpack_screen(packed: u32) -> (u16, u16) {
     ((packed >> 16) as u16, packed as u16)
 }
 
+#[derive(Default)]
+struct ContinuousUpdates {
+    supported: AtomicBool,
+    enabled: AtomicBool,
+}
+
 struct VncInner {
     name: String,
     screen: Arc<AtomicU32>,
     desktop: Arc<DesktopState>,
+    continuous: Arc<ContinuousUpdates>,
     input_ch: Sender<ClientMsg>,
     output_ch: Arc<Mutex<Receiver<LeasedVncEvent>>>,
     decoding_stop: Option<oneshot::Sender<()>>,
@@ -123,6 +130,8 @@ impl VncInner {
         let desktop = Arc::new(DesktopState::default());
         let decoder_desktop = Arc::clone(&desktop);
         let network_desktop = Arc::clone(&desktop);
+        let continuous = Arc::new(ContinuousUpdates::default());
+        let decoder_continuous = Arc::clone(&continuous);
         trace!("client encodings: {:?}", encodings);
         send_client_encoding(&mut stream, encodings.clone()).await?;
 
@@ -171,6 +180,7 @@ impl VncInner {
                 &encodings,
                 &decoder_screen,
                 &decoder_desktop,
+                &decoder_continuous,
             )
             .await;
             // Release the network worker and fail any pending resize before waiting
@@ -198,6 +208,7 @@ impl VncInner {
             name,
             screen,
             desktop,
+            continuous,
             input_ch: input_ch_tx,
             output_ch: Arc::new(Mutex::new(output_ch_rx)),
             decoding_stop: Some(decoding_stop_tx),
@@ -276,6 +287,7 @@ pub struct VncClient {
     inner: Arc<Mutex<VncInner>>,
     output_ch: Arc<Mutex<Receiver<LeasedVncEvent>>>,
     desktop: Arc<DesktopState>,
+    continuous: Arc<ContinuousUpdates>,
     input_ch: Sender<ClientMsg>,
 }
 
@@ -296,6 +308,7 @@ impl VncClient {
             output_ch: Arc::clone(&inner.output_ch),
             limits,
             desktop: Arc::clone(&inner.desktop),
+            continuous: Arc::clone(&inner.continuous),
             input_ch: inner.input_ch.clone(),
             inner: Arc::new(Mutex::new(inner)),
         })
@@ -327,6 +340,40 @@ impl VncClient {
         validate_framebuffer(width, height, &self.limits)
             .map_err(|_| crate::ResizeError::InvalidDimensions)?;
         self.desktop.request(&self.input_ch, width, height).await
+    }
+
+    /// Whether the server confirmed the advertised ContinuousUpdates extension.
+    pub fn supports_continuous_updates(&self) -> bool {
+        self.continuous.supported.load(Ordering::Acquire)
+    }
+
+    pub fn continuous_updates_enabled(&self) -> bool {
+        self.continuous.enabled.load(Ordering::Acquire)
+    }
+
+    /// Enable/disable the confirmed extension over the current full framebuffer.
+    /// Call again after a resize to update its region. FullRefresh remains valid.
+    pub async fn set_continuous_updates(&self, enabled: bool) -> Result<(), VncError> {
+        if !self.supports_continuous_updates() {
+            return Err(VncError::ContinuousUpdatesUnavailable);
+        }
+        let permit = self.input_ch.reserve().await?;
+        let inner = self.inner.lock().await;
+        if inner.closed {
+            return Err(VncError::ClientNotRunning);
+        }
+        let (width, height) = unpack_screen(inner.screen.load(Ordering::Acquire));
+        permit.send(ClientMsg::EnableContinuousUpdates(
+            Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            enabled,
+        ));
+        self.continuous.enabled.store(enabled, Ordering::Release);
+        Ok(())
     }
 
     /// Input a `X11Event` from the frontend
@@ -389,6 +436,7 @@ impl Clone for VncClient {
             inner: self.inner.clone(),
             output_ch: Arc::clone(&self.output_ch),
             desktop: Arc::clone(&self.desktop),
+            continuous: Arc::clone(&self.continuous),
             input_ch: self.input_ch.clone(),
         }
     }
@@ -519,6 +567,7 @@ async fn async_vnc_read_loop_leased<S, F, Fut>(
     encodings: &[VncEncoding],
     screen: &AtomicU32,
     desktop: &DesktopState,
+    continuous: &ContinuousUpdates,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -528,10 +577,11 @@ where
     tokio::select! {
         biased;
         _ = stop_ch => Ok(()),
-        result = read_vnc_messages(stream, pf, limits, output_func, encodings, screen, desktop) => result,
+        result = read_vnc_messages(stream, pf, limits, output_func, encodings, screen, desktop, continuous) => result,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_vnc_messages<S, F, Fut>(
     stream: &mut S,
     pf: &PixelFormat,
@@ -540,6 +590,7 @@ async fn read_vnc_messages<S, F, Fut>(
     encodings: &[VncEncoding],
     shared_screen: &AtomicU32,
     desktop: &DesktopState,
+    continuous: &ContinuousUpdates,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -559,6 +610,14 @@ where
         let server_msg = ServerMsg::read(stream, limits).await?;
         trace!("Server message got: {:?}", server_msg);
         match server_msg {
+            ServerMsg::EndOfContinuousUpdates => {
+                if !encodings.contains(&VncEncoding::ContinuousUpdatesPseudo) {
+                    return Err(VncError::WrongServerMessage);
+                }
+                continuous.supported.store(true, Ordering::Release);
+                continuous.enabled.store(false, Ordering::Release);
+                output_func(VncEvent::EndOfContinuousUpdates.into()).await?;
+            }
             ServerMsg::FramebufferUpdate(rect_num) => {
                 if rect_num != u16::MAX || !encodings.contains(&VncEncoding::LastRectPseudo) {
                     ensure_limit(
@@ -619,6 +678,9 @@ where
                     let rectangle_output =
                         |event| output_func(LeasedVncEvent::new(event, lease.clone()));
                     match rect.encoding {
+                        VncEncoding::ContinuousUpdatesPseudo => {
+                            return Err(VncError::InvalidImageData)
+                        }
                         VncEncoding::Raw => {
                             raw_decoder
                                 .decode(pf, &rect.rect, stream, &rectangle_output)
@@ -742,6 +804,7 @@ where
         encodings,
         screen,
         desktop,
+        &ContinuousUpdates::default(),
     )
     .await
 }
@@ -849,3 +912,6 @@ mod fork_tests {
 
 #[cfg(test)]
 mod memory_tests;
+
+#[cfg(test)]
+mod continuous_tests;

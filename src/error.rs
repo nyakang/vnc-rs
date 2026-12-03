@@ -75,6 +75,8 @@ pub enum VncError {
     InvalidImageData,
     #[error("The VNC client isn't started. Or it is already closed")]
     ClientNotRunning,
+    #[error("Continuous updates have not been confirmed by the server")]
+    ContinuousUpdatesUnavailable,
     #[error(transparent)]
     IoError(#[from] std::io::Error),
     #[error("VNC Error with message: {0}")]

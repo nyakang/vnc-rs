@@ -62,6 +62,9 @@ pub enum VncEvent {
     /// All rectangles and layout acknowledgments in one server update were accepted.
     /// Empty updates also complete; malformed or interrupted updates never do.
     FramebufferUpdateComplete,
+    /// First occurrence confirms ContinuousUpdates support; later occurrences
+    /// signal that the server stopped sending continuous updates.
+    EndOfContinuousUpdates,
     /// Copy image data from the second rect to the first
     ///
     Copy(DstRect, SrcRect),

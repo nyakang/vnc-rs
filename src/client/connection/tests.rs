@@ -295,6 +295,7 @@ async fn full_input_queue_does_not_hold_the_client_lock_during_close() {
     let client = VncClient {
         limits: VncLimits::default(),
         server_name: Arc::from(""),
+        continuous: Arc::new(ContinuousUpdates::default()),
         desktop: Arc::clone(&desktop),
         input_ch: input_ch.clone(),
         output_ch: Arc::clone(&output_ch),
@@ -303,6 +304,7 @@ async fn full_input_queue_does_not_hold_the_client_lock_during_close() {
             limits: VncLimits::default(),
             screen: Arc::new(AtomicU32::new(pack_screen((1, 1)))),
             desktop,
+            continuous: Arc::new(ContinuousUpdates::default()),
             input_ch,
             output_ch,
             decoding_stop: Some(decoder_stop),

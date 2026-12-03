@@ -17,6 +17,7 @@ pub enum VncEncoding {
     DesktopSizePseudo = -223,
     LastRectPseudo = -224,
     ExtendedDesktopSizePseudo = -308,
+    ContinuousUpdatesPseudo = -313,
 }
 
 impl TryFrom<u32> for VncEncoding {
@@ -33,6 +34,7 @@ impl TryFrom<u32> for VncEncoding {
             -223 => Ok(Self::DesktopSizePseudo),
             -224 => Ok(Self::LastRectPseudo),
             -308 => Ok(Self::ExtendedDesktopSizePseudo),
+            -313 => Ok(Self::ContinuousUpdatesPseudo),
             invalid => Err(VncError::InvalidEncoding(invalid)),
         }
     }
