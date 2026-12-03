@@ -213,3 +213,19 @@ seven authentication integration and two documentation tests); strict all-target
 all-feature clippy passed. Completion ordering, empty/truncated updates,
 resize acknowledgments and cancelled receive/input/close are covered.
 Scripted peers are synthetic; Windows/macOS and real servers remain unverified.
+
+## 2026-12-03 decoded pixel ownership
+
+Reserve 64 MiB of pixel credit before rectangle decoding. A rectangle permitted
+by the existing payload limits but larger than the ordinary budget acquires the
+whole budget exclusively; count limits and decoder limits are unchanged. TRLE
+tiles share their rectangle lease. `recv_event_with_lease` lets the isolated
+helper retain this credit through its stdout writer without cloning pixels.
+Legacy receive methods keep their return types and release credit on receive.
+This bounds queued decoded pixels, not decoder scratch buffers or total RSS.
+
+Linux validation: three budget ownership/cancellation tests and two scripted
+connection tests passed, covering a retained 64 MiB Tight frame, concurrent
+input/close while the next decode waits, and shared TRLE tile ownership/order.
+Existing codec and queue tests also passed during the full library run; platform
+GUI and real-server throughput were not measured by these tests.

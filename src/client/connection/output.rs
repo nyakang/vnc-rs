@@ -1,9 +1,9 @@
 use crate::{VncError, VncEvent};
 use tokio::sync::{mpsc::Sender, oneshot};
 
-pub(super) async fn report_error(
+pub(super) async fn report_error<T: From<VncEvent>>(
     error: VncError,
-    output: &Sender<VncEvent>,
+    output: &Sender<T>,
     stop: &mut oneshot::Receiver<()>,
 ) {
     let message = match &error {
@@ -16,7 +16,7 @@ pub(super) async fn report_error(
     tokio::select! {
         biased;
         _ = stop => {},
-        _ = output.send(VncEvent::Error(message)) => {},
+        _ = output.send(VncEvent::Error(message).into()) => {},
     }
 }
 

@@ -60,7 +60,7 @@ fn checked_rgb_size(rect: &Rect, limits: &VncLimits) -> Result<usize, VncError> 
     Ok(bytes)
 }
 
-fn checked_rgba_size(rect: &Rect, limits: &VncLimits) -> Result<usize, VncError> {
+pub(crate) fn checked_rgba_size(rect: &Rect, limits: &VncLimits) -> Result<usize, VncError> {
     checked_buffer_size(rect, 4, limits)
 }
 

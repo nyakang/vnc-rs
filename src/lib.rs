@@ -215,6 +215,7 @@ pub mod config;
 mod desktop;
 pub mod error;
 pub mod event;
+pub mod event_memory;
 pub use desktop::*;
 pub mod limits;
 

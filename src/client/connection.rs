@@ -18,6 +18,7 @@ use tokio::{
 use tokio_util::compat::*;
 use tracing::*;
 
+use crate::event_memory::{LeasedVncEvent, PixelBudget};
 use crate::{codec, PixelFormat, Rect, VncEncoding, VncError, VncEvent, VncLimits, X11Event};
 const NETWORK_CHUNK_SIZE: usize = 64 * 1024;
 
@@ -80,7 +81,7 @@ struct VncInner {
     screen: Arc<AtomicU32>,
     desktop: Arc<DesktopState>,
     input_ch: Sender<ClientMsg>,
-    output_ch: Arc<Mutex<Receiver<VncEvent>>>,
+    output_ch: Arc<Mutex<Receiver<LeasedVncEvent>>>,
     decoding_stop: Option<oneshot::Sender<()>>,
     net_conn_stop: Option<oneshot::Sender<()>>,
     closed: bool,
@@ -112,7 +113,7 @@ impl VncInner {
         trace!("server init msg");
         let (name, (width, height)) =
             read_server_init(&mut stream, &mut pixel_format, &limits, &|e| async {
-                output_ch_tx.send(e).await?;
+                output_ch_tx.send(e.into()).await?;
                 Ok(())
             })
             .await?;
@@ -161,7 +162,7 @@ impl VncInner {
                 .await;
                 return;
             };
-            let result = asycn_vnc_read_loop(
+            let result = async_vnc_read_loop_leased(
                 &mut conn_ch_rx,
                 pf,
                 &limits,
@@ -273,7 +274,7 @@ pub struct VncClient {
     server_name: Arc<str>,
     limits: VncLimits,
     inner: Arc<Mutex<VncInner>>,
-    output_ch: Arc<Mutex<Receiver<VncEvent>>>,
+    output_ch: Arc<Mutex<Receiver<LeasedVncEvent>>>,
     desktop: Arc<DesktopState>,
     input_ch: Sender<ClientMsg>,
 }
@@ -349,8 +350,14 @@ impl VncClient {
     /// This function will block until a `VncEvent` is received
     ///
     pub async fn recv_event(&self) -> Result<VncEvent, VncError> {
-        // The receive lock serializes consumers, but never blocks input or close.
-        // Tokio recv is cancellation-safe when this future loses a select race.
+        self.recv_event_with_lease()
+            .await
+            .map(LeasedVncEvent::into_event)
+    }
+
+    /// Receive an event while retaining its pre-decode pixel credit. Consumers
+    /// that forward pixels must keep the lease until the final write completes.
+    pub async fn recv_event_with_lease(&self) -> Result<LeasedVncEvent, VncError> {
         self.output_ch
             .lock()
             .await
@@ -359,11 +366,9 @@ impl VncClient {
             .ok_or(VncError::ClientNotRunning)
     }
 
-    /// polling `VncEvent` from the engine and give it to the client
-    ///
     pub async fn poll_event(&self) -> Result<Option<VncEvent>, VncError> {
         match self.output_ch.lock().await.try_recv() {
-            Ok(event) => Ok(Some(event)),
+            Ok(event) => Ok(Some(event.into_event())),
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => Err(VncError::ClientNotRunning),
         }
@@ -505,7 +510,7 @@ where
 
 // Keep cancellation outside the decoder while sharing its connection state.
 #[allow(clippy::too_many_arguments)]
-async fn asycn_vnc_read_loop<S, F, Fut>(
+async fn async_vnc_read_loop_leased<S, F, Fut>(
     stream: &mut S,
     pf: &PixelFormat,
     limits: &VncLimits,
@@ -517,7 +522,7 @@ async fn asycn_vnc_read_loop<S, F, Fut>(
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
-    F: Fn(VncEvent) -> Fut,
+    F: Fn(LeasedVncEvent) -> Fut,
     Fut: Future<Output = Result<(), VncError>>,
 {
     tokio::select! {
@@ -538,9 +543,10 @@ async fn read_vnc_messages<S, F, Fut>(
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
-    F: Fn(VncEvent) -> Fut,
+    F: Fn(LeasedVncEvent) -> Fut,
     Fut: Future<Output = Result<(), VncError>>,
 {
+    let pixel_budget = PixelBudget::new();
     let mut raw_decoder = codec::RawDecoder::new(*limits);
     let mut zrle_decoder = codec::ZrleDecoder::new(*limits);
     let mut tight_decoder = codec::TightDecoder::new(*limits);
@@ -597,10 +603,25 @@ where
                         framebuffer_changed = true;
                     }
 
+                    let pixel_bytes = if matches!(
+                        rect.encoding,
+                        VncEncoding::Raw
+                            | VncEncoding::Tight
+                            | VncEncoding::Trle
+                            | VncEncoding::Zrle
+                            | VncEncoding::CursorPseudo
+                    ) {
+                        codec::checked_rgba_size(&rect.rect, limits)?
+                    } else {
+                        0
+                    };
+                    let lease = pixel_budget.acquire(pixel_bytes).await?;
+                    let rectangle_output =
+                        |event| output_func(LeasedVncEvent::new(event, lease.clone()));
                     match rect.encoding {
                         VncEncoding::Raw => {
                             raw_decoder
-                                .decode(pf, &rect.rect, stream, output_func)
+                                .decode(pf, &rect.rect, stream, &rectangle_output)
                                 .await?;
                         }
                         VncEncoding::CopyRect => {
@@ -610,25 +631,27 @@ where
                             src_rect.x = source_x;
                             src_rect.y = source_y;
                             crate::limits::rectangle(&src_rect, screen, limits)?;
-                            output_func(VncEvent::Copy(rect.rect, src_rect)).await?;
+                            output_func(VncEvent::Copy(rect.rect, src_rect).into()).await?;
                         }
                         VncEncoding::Tight => {
                             tight_decoder
-                                .decode(pf, &rect.rect, stream, output_func)
+                                .decode(pf, &rect.rect, stream, &rectangle_output)
                                 .await?;
                         }
                         VncEncoding::Trle => {
                             trle_decoder
-                                .decode(pf, &rect.rect, stream, output_func)
+                                .decode(pf, &rect.rect, stream, &rectangle_output)
                                 .await?;
                         }
                         VncEncoding::Zrle => {
                             zrle_decoder
-                                .decode(pf, &rect.rect, stream, output_func)
+                                .decode(pf, &rect.rect, stream, &rectangle_output)
                                 .await?;
                         }
                         VncEncoding::CursorPseudo => {
-                            cursor.decode(pf, &rect.rect, stream, output_func).await?;
+                            cursor
+                                .decode(pf, &rect.rect, stream, &rectangle_output)
+                                .await?;
                         }
                         VncEncoding::ExtendedDesktopSizePseudo => {
                             let update =
@@ -650,7 +673,7 @@ where
                                     shared_screen.store(pack_screen(screen), Ordering::Release);
                                 }
                                 desktop.observe(&update);
-                                output_func(VncEvent::DesktopUpdate(update)).await?;
+                                output_func(VncEvent::DesktopUpdate(update).into()).await?;
                             }
                         }
                         VncEncoding::DesktopSizePseudo => {
@@ -661,9 +684,10 @@ where
                             screen = (rect.rect.width, rect.rect.height);
                             shared_screen.store(pack_screen(screen), Ordering::Release);
                             desktop.legacy_resize();
-                            output_func(VncEvent::SetResolution(
-                                (rect.rect.width, rect.rect.height).into(),
-                            ))
+                            output_func(
+                                VncEvent::SetResolution((rect.rect.width, rect.rect.height).into())
+                                    .into(),
+                            )
                             .await?;
                         }
                         VncEncoding::LastRectPseudo => {
@@ -677,19 +701,49 @@ where
                         shared_screen.store(pack_screen(screen), Ordering::Release);
                     }
                     desktop.observe(&update);
-                    output_func(VncEvent::DesktopUpdate(update)).await?;
+                    output_func(VncEvent::DesktopUpdate(update).into()).await?;
                 }
-                output_func(VncEvent::FramebufferUpdateComplete).await?;
+                output_func(VncEvent::FramebufferUpdateComplete.into()).await?;
             }
             // SetColorMapEntries,
             ServerMsg::Bell => {
-                output_func(VncEvent::Bell).await?;
+                output_func(VncEvent::Bell.into()).await?;
             }
             ServerMsg::ServerCutText(text) => {
-                output_func(VncEvent::Text(text)).await?;
+                output_func(VncEvent::Text(text).into()).await?;
             }
         }
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn asycn_vnc_read_loop<S, F, Fut>(
+    stream: &mut S,
+    pf: &PixelFormat,
+    limits: &VncLimits,
+    output_func: &F,
+    stop_ch: &mut oneshot::Receiver<()>,
+    encodings: &[VncEncoding],
+    screen: &AtomicU32,
+    desktop: &DesktopState,
+) -> Result<(), VncError>
+where
+    S: AsyncRead + Unpin,
+    F: Fn(VncEvent) -> Fut,
+    Fut: Future<Output = Result<(), VncError>>,
+{
+    async_vnc_read_loop_leased(
+        stream,
+        pf,
+        limits,
+        &|event| output_func(event.into_event()),
+        stop_ch,
+        encodings,
+        screen,
+        desktop,
+    )
+    .await
 }
 
 async fn async_connection_process_loop<S>(
@@ -792,3 +846,6 @@ mod fork_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod memory_tests;
