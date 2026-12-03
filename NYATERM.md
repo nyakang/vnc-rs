@@ -245,3 +245,19 @@ Linux scripted tests cover confirmation, exact enable bytes, full refresh,
 byte-fragmented DesktopSize and region update, later end/polling fallback,
 unsupported servers, malformed rectangle use, and reconnect reset. Real-server
 compatibility and platform GUI throughput remain unverified.
+
+## 2026-12-03 anonymous pixel-budget observations
+
+A lease exposes a read-only metrics handle with current and peak charged decoded
+bytes. Cloning a tile lease does not count its rectangle twice; the final lease
+drop returns both byte accounting and semaphore credit. Metrics contain no
+pixels, credentials, host names, or session identifiers and do not emit logs.
+They measure queued decoded pixels, not compression/JPEG scratch space or RSS.
+
+Linux validation: the full all-feature debug suite passed (99 library tests,
+seven authentication tests, two doctests), followed by three pixel ownership
+integration fixtures, including additional Raw, Tight fill/JPEG, ZRLE and cursor
+coverage. The three standalone budget tests passed; strict all-target/all-feature
+clippy and formatting checks passed. Helper validation retains these credits
+through queued packets, blocking stdout writes and successful flushes. No
+real-server throughput or platform GUI result is claimed.
